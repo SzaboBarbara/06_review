@@ -12,6 +12,7 @@ import {
   DialogBody,
   DialogFooter,
 } from './components/Dialog'
+import { ShoppingCart } from './components/ShoppingCart'
 
 type Product = {
   id: number
@@ -19,6 +20,13 @@ type Product = {
   price: number
   description?: string
   stock: number
+}
+
+type CartItem = {
+  id: number
+  product_id: number
+  quantity: number
+  product: Product
 }
 
 type DialogType = 'add' | 'edit' | 'details' | 'delete' | null
@@ -30,6 +38,8 @@ export default function App() {
   const [dialogType, setDialogType] = useState<DialogType>(null)
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null)
   const [formData, setFormData] = useState({ name: '', price: '', description: '', stock: '' })
+  const [cartItems, setCartItems] = useState<CartItem[]>([])
+  const [cartOpen, setCartOpen] = useState(false)
 
   async function loadProducts() {
     setLoading(true)
@@ -44,8 +54,18 @@ export default function App() {
     }
   }
 
+  async function loadCart() {
+    try {
+      const res = await axios.get<CartItem[]>('http://localhost:8000/cart')
+      setCartItems(res.data)
+    } catch (err: any) {
+      console.error('Failed to load cart:', err)
+    }
+  }
+
   useEffect(() => {
     loadProducts()
+    loadCart()
   }, [])
 
   function openDialog(type: DialogType, product?: Product) {
@@ -103,6 +123,106 @@ export default function App() {
     }
   }
 
+  async function addToCart(productId: number) {
+    try {
+      await axios.post('http://localhost:8000/cart', {
+        product_id: productId,
+        quantity: 1,
+      })
+      await loadCart()
+      // Update stock locally without full refresh
+      setProducts(products.map(p => 
+        p.id === productId ? { ...p, stock: p.stock - 1 } : p
+      ))
+    } catch (err: any) {
+      setError(err.response?.data?.detail || err.message || 'Failed to add to cart')
+      setTimeout(() => setError(null), 3000)
+    }
+  }
+
+  async function updateCartQuantity(itemId: number, quantity: number) {
+    try {
+      // Find the cart item to get current quantity
+      const cartItem = cartItems.find(item => item.id === itemId)
+      if (!cartItem) return
+      
+      const quantityDiff = quantity - cartItem.quantity
+      
+      await axios.put(`http://localhost:8000/cart/${itemId}`, { quantity })
+      await loadCart()
+      
+      // Update stock locally
+      setProducts(products.map(p => 
+        p.id === cartItem.product_id ? { ...p, stock: p.stock - quantityDiff } : p
+      ))
+    } catch (err: any) {
+      setError(err.response?.data?.detail || err.message || 'Failed to update cart')
+      setTimeout(() => setError(null), 3000)
+    }
+  }
+
+  async function removeFromCart(itemId: number) {
+    try {
+      // Find the cart item to restore its quantity
+      const cartItem = cartItems.find(item => item.id === itemId)
+      if (!cartItem) return
+      
+      await axios.delete(`http://localhost:8000/cart/${itemId}`)
+      await loadCart()
+      
+      // Restore stock locally
+      setProducts(products.map(p => 
+        p.id === cartItem.product_id ? { ...p, stock: p.stock + cartItem.quantity } : p
+      ))
+    } catch (err: any) {
+      setError(err.message || 'Failed to remove from cart')
+      setTimeout(() => setError(null), 3000)
+    }
+  }
+
+  async function clearCart() {
+    try {
+      await axios.delete('http://localhost:8000/cart')
+      
+      // Restore all stock locally
+      const updatedProducts = products.map(p => {
+        const cartItem = cartItems.find(item => item.product_id === p.id)
+        return cartItem ? { ...p, stock: p.stock + cartItem.quantity } : p
+      })
+      setProducts(updatedProducts)
+      
+      await loadCart()
+    } catch (err: any) {
+      setError(err.message || 'Failed to clear cart')
+      setTimeout(() => setError(null), 3000)
+    }
+  }
+
+  async function handleCheckout() {
+    try {
+      const response = await axios.post('http://localhost:8000/cart/checkout')
+      const orderData = response.data
+      
+      // Show success message
+      alert(
+        `Checkout Successful!\n\n` +
+        `Total Items: ${orderData.total_items}\n` +
+        `Total Price: $${orderData.total_price.toFixed(2)}\n\n` +
+        `Thank you for your purchase!`
+      )
+      
+      // Close cart and refresh
+      setCartOpen(false)
+      await loadCart()
+      await loadProducts()
+    } catch (err: any) {
+      setError(err.response?.data?.detail || err.message || 'Failed to checkout')
+      setTimeout(() => setError(null), 3000)
+    }
+  }
+
+  const totalCartItems = cartItems.reduce((sum, item) => sum + item.quantity, 0)
+
   return (
     <div className="app">
       <div className="header">
@@ -138,6 +258,17 @@ export default function App() {
                 <span className="product-meta-value">${p.price.toFixed(2)}</span>
               </div>
               <CardFooter>
+                <Button 
+                  variant="primary" 
+                  size="sm" 
+                  onClick={() => addToCart(p.id)}
+                  disabled={p.stock === 0}
+                  style={{ minWidth: '31.5px', padding: '6px 12px' }}
+                  aria-label={p.stock === 0 ? 'Add to cart (out of stock)' : 'Add to cart'}
+                  title={p.stock === 0 ? 'Out of stock' : 'Add to cart'}
+                >
+                  <PlusIcon />
+                </Button>
                 <Button variant="outline" size="sm" onClick={() => openDialog('details', p)}>
                   View
                 </Button>
@@ -270,8 +401,39 @@ export default function App() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Shopping Cart Button - Bottom Left */}
+      <button
+        className="cart-button"
+        onClick={() => setCartOpen(true)}
+        title="View Shopping Cart"
+      >
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+          <path
+            d="M9 2L7.17 4H3C1.9 4 1 4.9 1 6V18C1 19.1 1.9 20 3 20H21C22.1 20 23 19.1 23 18V6C23 4.9 22.1 4 21 4H16.83L15 2H9Z"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path d="M9 11H15" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        {totalCartItems > 0 && <span className="cart-badge">{totalCartItems}</span>}
+      </button>
+
+      {/* Shopping Cart Dialog */}
+      <ShoppingCart
+        open={cartOpen}
+        onOpenChange={setCartOpen}
+        cartItems={cartItems}
+        onUpdateQuantity={updateCartQuantity}
+        onRemoveItem={removeFromCart}
+        onClearCart={clearCart}
+        onCheckout={handleCheckout}
+      />
     </div>
   )
 }
+
+
 
 
